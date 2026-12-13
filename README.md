@@ -12,14 +12,17 @@ See the [model page](https://poly.ai/dialog-dcn-1) for live demos, results and h
 
 ## Model sizes
 
-Dialog-DCN-1 comes in three sizes, each with bf16 weights and 4-bit weights (W4A16). They're built on
-Qwen2.5-Omni-7B, Qwen3-Omni-30B-A3B and Gemma 4 E4B. We recommend starting with the 7B, especially for live calls, and switching to the 30B-A3B, our highest-scoring model, if the 7B underperforms on the target use case. 
+Dialog-DCN-1 comes in four sizes, built on Qwen3-ASR-1.7B, Gemma 4 E4B, Qwen2.5-Omni-7B and Qwen3-Omni-30B-A3B. They
+range from the 1.7B, which answers a live stream in under 50 ms, to the 30B-A3B, our most accurate. Pick the one that
+fits your latency and GPU budget, for live calls or offline analysis. Each has bf16 weights, and all but the 1.7B also
+have 4-bit weights (W4A16).
 
 | Model | bf16 | 4-bit | bf16 download | 4-bit download |
 | --- | --- | --- | --- | --- |
 | 7B | `PolyAI/Dialog-DCN-1-7B` | `PolyAI/Dialog-DCN-1-7B-W4A16` | 16.6 GiB | 7.9 GiB |
 | 30B-A3B, a mixture of experts with 3B active | `PolyAI/Dialog-DCN-1-30B-A3B` | `PolyAI/Dialog-DCN-1-30B-A3B-W4A16` | 59.1 GiB | 19.1 GiB |
 | E4B | `PolyAI/Dialog-DCN-1-E4B` | `PolyAI/Dialog-DCN-1-E4B-W4A16` | 16.1 GiB | 9.5 GiB |
+| 1.7B | `PolyAI/Dialog-DCN-1-1.7B` | — | 3.8 GiB | — |
 
 
 It's best to run the 4-bit weights on vLLM: they take far less GPU memory and maintain the original accuracy. Note: the 4-bit weights save memory only on vLLM. The Hugging Face transformers path unpacks them to bf16, so through `HFModel` each size needs as much GPU memory as its bf16 weights.
@@ -33,6 +36,7 @@ Accuracy on each benchmark. Overall is the mean of the five.
 | Dialog-DCN-1-30B-A3B | 0.786 | 0.911 | 0.817 | 0.727 | 0.814 | 0.662 |
 | Dialog-DCN-1-7B | 0.754 | 0.890 | 0.813 | 0.695 | 0.760 | 0.614 |
 | Dialog-DCN-1-E4B | 0.669 | 0.877 | 0.769 | 0.569 | 0.671 | 0.457 |
+| Dialog-DCN-1-1.7B | 0.711 | 0.881 | 0.784 | 0.642 | 0.693 | 0.556 |
 
 [EARS-bench](https://huggingface.co/datasets/PolyAI/EARS-bench) (Every Answer Requires Sound) is PolyAI's audio
 decision benchmark: 15,218 multiple-choice questions about phone calls, meetings, music and other sounds, in 38 sets.
@@ -96,8 +100,8 @@ the questions, then 16 kHz 16-bit PCM audio, and it sends back answers about 10 
 [`examples/streaming_questions.py`](examples/streaming_questions.py) streams a recording to the server.
 
 The server processes each stretch of a stream's audio once, so an update takes about the same time however long the
-stream has run. On an A100 with the 4-bit weights, asking four questions after each 100 ms of a call streaming in real
-time, the median update takes 85 ms on the 7B and 30B-A3B and 180 ms on the E4B. The
+stream has run. On an A100, asking four questions after each 100 ms of a call streaming in real time, the median
+update takes 85 ms on the 7B and 30B-A3B and 180 ms on the E4B with their 4-bit weights, and 46 ms on the 1.7B. The
 [model page](https://poly.ai/dialog-dcn-1#run) has figures for other GPUs.
 
 Streams share the GPU: updates that arrive together run in one batch. On an A100, the 7B keeps the median update
