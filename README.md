@@ -101,8 +101,8 @@ the questions, then 16 kHz 16-bit PCM audio, and it sends back answers about 10 
 
 The server processes each stretch of a stream's audio once, so an update takes about the same time however long the
 stream has run. On an A100, asking four questions after each 100 ms of a call streaming in real time, the median
-update takes 85 ms on the 7B and 30B-A3B and 180 ms on the E4B with their 4-bit weights, and 46 ms on the 1.7B. The
-[model page](https://poly.ai/dialog-dcn-1#run) has figures for other GPUs.
+update takes 85 ms on the 7B and 30B-A3B and 180 ms on the E4B with their 4-bit weights, and 46 ms on the 1.7B in
+bf16. The [model page](https://poly.ai/dialog-dcn-1#run) has figures for other GPUs.
 
 Streams share the GPU: updates that arrive together run in one batch. On an A100, the 7B keeps the median update
 at 110 ms with two streams and 180 ms with four. To serve many users at once, we recommend running a separate vLLM

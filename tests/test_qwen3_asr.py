@@ -34,7 +34,8 @@ class Qwen3ASRTest(unittest.TestCase):
 
     def frames(self, items):
         out = self.fe(items, sampling_rate=SAMPLE_RATE, return_tensors="pt")
-        self.assertEqual(out["input_features"].shape[-1] % 100, 0)  # whole 1 s blocks, as the encoder needs
+        # Whole 1 s blocks, as the encoder needs.
+        self.assertEqual(out["input_features"].shape[-1] % (2 * self.fe.n_window), 0)
         return [f[:, m.bool()] for f, m in zip(out["input_features"], out["attention_mask"])]
 
     def test_token_counts_match_transformers(self):

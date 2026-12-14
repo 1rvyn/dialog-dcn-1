@@ -62,7 +62,7 @@ class HFModel:
         token = self.processor.audio_token
         parts = text.split(token)
         frames = audio["attention_mask"].sum(-1).tolist()
-        text = parts[0] + "".join(token * qwen3_asr_audio_tokens(f) + p for f, p in zip(frames, parts[1:]))
+        text = parts[0] + "".join(token * qwen3_asr_audio_tokens(f) + p for f, p in zip(frames, parts[1:], strict=True))
         return BatchFeature(
             {
                 **self.processor.tokenizer(text, add_special_tokens=False, return_tensors="pt"),
