@@ -140,9 +140,7 @@ def main() -> None:
     )
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8000)
-    p.add_argument(
-        "--commit_seconds", type=float, help="stream piece size (default: 2 s on the 7B, 8 s on the 30B and E4B)"
-    )
+    p.add_argument("--commit_seconds", type=float, help="stream piece size (default: 2 s on the 7B, 8 s on the others)")
     p.add_argument("--max_merge_seconds", type=float, default=32.0, help="largest merged stream item; 0 never merges")
     p.add_argument(
         "--max_audio_seconds", type=float, default=600.0, help="all the audio in one request: every clip and the stream"

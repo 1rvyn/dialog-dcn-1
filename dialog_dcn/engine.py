@@ -1,6 +1,6 @@
 """Dialog-DCN-1 on an in-process vLLM engine, for recordings and for live audio streams.
 
-A stream's audio is committed in pieces (2 s by default on the 7B, 8 s on the 30B and E4B) once enough audio follows
+A stream's audio is committed in pieces (2 s by default on the 7B, 8 s on the others) once enough audio follows
 each piece for it to encode as it would in the whole stream (models.py). A committed piece never changes, so its
 content hash lets vLLM reuse its features, its audio encoding and its place in the prefix cache on every later update.
 Each update only processes the audio since the last commit.
@@ -15,6 +15,7 @@ first's with the question turn swapped.
 """
 
 import atexit
+import functools
 import hashlib
 import itertools
 import logging
@@ -156,7 +157,7 @@ class Engine:
         max_text_tokens: int = 8192,
         **engine_kwargs,
     ):
-        """`commit_seconds` defaults to 2 s on the 7B and 8 s on the 30B and E4B."""
+        """`commit_seconds` defaults to 2 s on the 7B and 8 s on the others."""
         self.family = fam = family(model)
         if fam is FAMILIES["qwen2_5_omni"]:
             from dialog_dcn.audio_attention import install
@@ -167,7 +168,8 @@ class Engine:
             raise ValueError(f"commit_seconds must be a multiple of {fam.window_samples / SAMPLE_RATE:g} s")
         if fam.whisper:
             features.install()
-            self.cut, self.before, self.after, self.span = features.cut, features.MARGIN, features.MARGIN, ("", "")
+            self.cut = functools.partial(features.cut, min_samples=fam.min_clip_samples)
+            self.before, self.after, self.span = features.MARGIN, features.MARGIN, ("", "")
             extra_tokens = 0
         else:
             self.cut, self.before, self.after, self.span = gemma.cut, gemma.CONTEXT, gemma.TOKEN, gemma.SPAN
@@ -178,7 +180,9 @@ class Engine:
         os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
         if fam is FAMILIES["qwen3_omni_moe"]:
             qwen3.install()
-        elif not fam.whisper:
+        if fam in (FAMILIES["qwen3_omni_moe"], FAMILIES["qwen3_asr"]):
+            qwen3.pad_conv_blocks()
+        if not fam.whisper:
             gemma.install()
         from vllm import LLM  # after install(), so vLLM's processor picks up the patched feature extractor
 
