@@ -29,7 +29,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from transformers import AutoProcessor
 
-from dialog_dcn import MODEL_W4A16, features, gemma, qwen3
+from dialog_dcn import MODEL_W4A16, features, gemma, lm_head, qwen3
 from dialog_dcn.audio import SAMPLE_RATE
 from dialog_dcn.models import FAMILIES, family
 from dialog_dcn.prompt import Message, Question, option_token_ids, probs_from_logprobs, question_text, render
@@ -196,9 +196,18 @@ class Engine:
         max_model_len = max_audio_tokens + max_text_tokens
         if not fam.whisper:  # vLLM keeps at most the processor's audio_seq_length tokens (30 s) of a Gemma 4 item
             engine_kwargs.setdefault("mm_processor_kwargs", {}).setdefault("audio_seq_length", max_audio_tokens + 1)
+        if not engine_kwargs.get("enforce_eager"):
+            # Every request generates one token (prefill only), so full decode CUDA graphs are never used.
+            comp = engine_kwargs.get("compilation_config")
+            if comp is None:
+                engine_kwargs["compilation_config"] = {"cudagraph_mode": "PIECEWISE"}
+            elif isinstance(comp, dict):
+                engine_kwargs["compilation_config"] = {"cudagraph_mode": "PIECEWISE", **comp}
         # Every GPU call runs on one thread: quantized (Marlin) kernels keep workspaces that only exist on the thread
         # that warmed them up.
         self.processor = AutoProcessor.from_pretrained(model)
+        option_ids, option_remap = lm_head.option_id_map(self.processor.tokenizer)
+        self._option_remap: dict[int, int] | None = None
         self._jobs: queue.Queue[_Job | None] = queue.Queue()
         self._ids = itertools.count()
         self._lock = threading.Lock()
@@ -213,7 +222,9 @@ class Engine:
             limit_mm_per_prompt={"audio": max_items, "image": 0, "video": 0},
             **engine_kwargs,
         )
-        self._thread = threading.Thread(target=self._run, args=(LLM, llm_kwargs, started), name="vllm", daemon=True)
+        self._thread = threading.Thread(
+            target=self._run, args=(LLM, llm_kwargs, started, option_ids, option_remap), name="vllm", daemon=True
+        )
         self._thread.start()
         self.llm = started.result()
         atexit.register(self.close)
@@ -242,7 +253,11 @@ class Engine:
 
     def ask(self, messages: list[Message], questions: list[Question]) -> list[dict[str, float]]:
         """Questions about a conversation of recorded audio. The last audio is the one the questions are about."""
-        return self.ask_items(messages, self._clips(messages), questions)
+        return self.submit(messages, questions).result()
+
+    def submit(self, messages: list[Message], questions: list[Question]) -> Future[list[dict[str, float]]]:
+        """`ask` without waiting: the answers arrive on the future, alongside other callers' requests."""
+        return self.submit_items(messages, self._clips(messages), questions)
 
     def ask_stream(self, stream: Stream, questions: list[Question]) -> list[dict[str, float]] | None:
         """Questions about a stream's audio so far, after its context; None if it has less than 0.1 s."""
@@ -289,9 +304,20 @@ class Engine:
         self._jobs.put(None)
         self._thread.join()
 
-    def _run(self, llm_cls: type, llm_kwargs: dict, started: Future) -> None:
+    def _run(
+        self,
+        llm_cls: type,
+        llm_kwargs: dict,
+        started: Future,
+        option_ids: list[int],
+        option_remap: dict[int, int],
+    ) -> None:
         try:
-            started.set_result(llm_cls(**llm_kwargs))
+            with lm_head.prune_on_load(option_ids, option_remap) as state:
+                llm = llm_cls(**llm_kwargs)
+            if state.pruned:
+                self._option_remap = option_remap
+            started.set_result(llm)
         except BaseException as e:  # noqa: BLE001  the constructor's caller re-raises it
             started.set_exception(e)
             return
@@ -395,8 +421,11 @@ class Engine:
                     ]
                 ),
             ]
+            remap = getattr(self, "_option_remap", None)
             for q in job.questions:
                 q_ids = option_token_ids(self.processor.tokenizer, len(q.options))
+                if remap is not None:
+                    q_ids = [remap[i] for i in q_ids]
                 # Only logprobs are read, so skip detokenizing.
                 job.params.append(
                     SamplingParams(

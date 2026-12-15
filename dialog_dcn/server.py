@@ -57,7 +57,7 @@ def create_app(engine: Engine) -> FastAPI:
         try:
             messages = _messages(body["messages"])
             questions = [Question.from_dict(q) for q in body["questions"]]
-            probs = await asyncio.to_thread(engine.ask, messages, questions)
+            probs = await asyncio.wrap_future(engine.submit(messages, questions))
         except (KeyError, ValueError, TypeError, AttributeError, sf.LibsndfileError) as e:
             raise HTTPException(400, str(e)) from e
         return {"answers": _answers(questions, probs)}
@@ -147,8 +147,12 @@ def main() -> None:
     )
     p.add_argument("--max_text_tokens", type=int, default=8192, help="room for every message's text and the question")
     p.add_argument("--gpu_memory_utilization", type=float, default=0.85)
+    p.add_argument("--max_num_batched_tokens", type=int, help="vLLM token budget per step; lower uses less VRAM")
     p.add_argument("--warmup_request", help="JSON request with messages/questions to execute before serving")
     args = p.parse_args()
+    engine_kwargs = {}
+    if args.max_num_batched_tokens is not None:
+        engine_kwargs["max_num_batched_tokens"] = args.max_num_batched_tokens
     engine = Engine(
         args.model,
         commit_seconds=args.commit_seconds,
@@ -156,6 +160,7 @@ def main() -> None:
         max_audio_seconds=args.max_audio_seconds,
         max_text_tokens=args.max_text_tokens,
         gpu_memory_utilization=args.gpu_memory_utilization,
+        **engine_kwargs,
     )
     if args.warmup_request:
         request = json.loads(Path(args.warmup_request).read_text())
