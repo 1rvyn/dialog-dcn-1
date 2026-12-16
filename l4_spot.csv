@@ -1,0 +1,13 @@
+test,calls,version,requests_per_s,median_ms,decisions_per_request,g6_xlarge_eu_north_1_linux_spot_usd_hr_2026_12_16_1821_utc,projected_usd_per_million_decisions
+sweep,8,main,4.04,1373,4,0.317,5.45
+sweep,8,pr,18.67,333,4,0.317,1.18
+sweep,12,main,3.12,1822,4,0.317,7.06
+sweep,12,pr,20.04,321,4,0.317,1.1
+sweep,16,main,2.58,2990,4,0.317,8.53
+sweep,16,pr,21.97,285,4,0.317,1.0
+sweep,20,main,2.6,2942,4,0.317,8.47
+sweep,20,pr,13.19,438,4,0.317,1.67
+sweep,24,main,2.51,3194,4,0.317,8.77
+sweep,24,pr,2.55,3164,4,0.317,8.63
+telemetry,16,main,2.62,2951.0,4,0.317,8.4
+telemetry,16,pr,7.26,799.3,4,0.317,3.03
