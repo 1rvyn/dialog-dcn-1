@@ -57,7 +57,9 @@ def create_app(engine: Engine) -> FastAPI:
         try:
             messages = _messages(body["messages"])
             questions = [Question.from_dict(q) for q in body["questions"]]
-            probs = await asyncio.wrap_future(engine.submit(messages, questions))
+            # Split and hash the audio off the event loop, then release the worker while the GPU runs.
+            future = await asyncio.to_thread(engine.submit, messages, questions)
+            probs = await asyncio.wrap_future(future)
         except (KeyError, ValueError, TypeError, AttributeError, sf.LibsndfileError) as e:
             raise HTTPException(400, str(e)) from e
         return {"answers": _answers(questions, probs)}

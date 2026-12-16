@@ -4,9 +4,10 @@ import asyncio
 import base64
 import io
 import sys
+import threading
 import types
 import unittest
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -31,9 +32,11 @@ class ServerConcurrencyTest(unittest.TestCase):
     def test_ask_submits_without_thread_pool_cap(self):
         n_concurrent = 20
         futures: list[Future] = []
+        submit_threads = set()
 
         class ConcurrentEngine:
             def submit(self, messages, questions):
+                submit_threads.add(threading.get_ident())
                 fut: Future = Future()
                 futures.append(fut)
                 if len(futures) == n_concurrent:
@@ -48,6 +51,8 @@ class ServerConcurrencyTest(unittest.TestCase):
         }
 
         async def run():
+            # All requests must reach submit before any can finish, even with just one worker.
+            asyncio.get_running_loop().set_default_executor(ThreadPoolExecutor(max_workers=1))
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 return await asyncio.wait_for(
@@ -55,10 +60,8 @@ class ServerConcurrencyTest(unittest.TestCase):
                     timeout=5.0,
                 )
 
-        # If /v1/ask still used asyncio.to_thread, this would fail immediately (and on <20-thread pools would deadlock).
-        with patch("dialog_dcn.server.asyncio.to_thread", side_effect=AssertionError("should not use to_thread")):
-            responses = asyncio.run(run())
-
+        responses = asyncio.run(run())
+        self.assertNotIn(threading.get_ident(), submit_threads)
         self.assertEqual(len(responses), n_concurrent)
         for resp in responses:
             self.assertEqual(resp.status_code, 200)
