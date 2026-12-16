@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import gc
 import logging
+import os
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -128,12 +129,13 @@ def prune_on_load(option_ids: list[int], remap: dict[int, int]) -> Iterator[Prun
 
     with _LOAD_LOCK:
         upstream = BaseModelLoader.load_model
+        owner_pid = os.getpid()
         owner = threading.current_thread()
 
         def load_model(self, vllm_config, model_config, prefix: str = ""):
             model = upstream(self, vllm_config, model_config, prefix=prefix)
-            # The hook is process-wide. Other threads may be loading an unpruned engine.
-            if threading.current_thread() is not owner:
+            # A fork inherits the hook and thread identity, but can't tell the parent to remap option ids.
+            if os.getpid() != owner_pid or threading.current_thread() is not owner:
                 return model
             try:
                 if not prune_model(model, option_ids, remap):

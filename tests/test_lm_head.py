@@ -256,6 +256,10 @@ class LMHeadPruningTest(unittest.TestCase):
                     other = pool.submit(loader.load_model, None, None).result()
                     self.assertIs(other.language_model.lm_head, head)
                     self.assertFalse(state.pruned)
+                # A forked worker has the same thread identity but a different pid.
+                with patch("dialog_dcn.lm_head.os.getpid", return_value=-1):
+                    self.assertIs(loader.load_model(None, None).language_model.lm_head, head)
+                    self.assertFalse(state.pruned)
                 loaded = loader.load_model(None, None)
                 self.assertIs(loaded, model)
                 self.assertTrue(state.pruned)
