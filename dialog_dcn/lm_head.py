@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import contextlib
 import gc
+import logging
 import threading
 from collections.abc import Iterator
 from dataclasses import dataclass
 
 from dialog_dcn.prompt import LETTERS
+
+logger = logging.getLogger(__name__)
 
 # vLLM's sampler warmup runs with top_k=50; require at least this many gathered option rows.
 _MIN_PRUNED_OPTIONS = 50
@@ -92,18 +95,23 @@ def prune_model(model, option_ids: list[int], remap: dict[int, int]) -> bool:
 
     new_head.quant_method.process_weights_after_loading(new_head)
 
-    lm.lm_head = new_head
-    old_lp.vocab_size = n
-    old_lp.org_vocab_size = n
-
+    changes = [(old_lp, "vocab_size", n), (old_lp, "org_vocab_size", n)]
     # Gemma 4 applies index_fill_ with _suppress_token_ids after compute_logits.
     suppress = getattr(model, "_suppress_token_ids", None)
     if suppress:
         remapped = [remap[t] for t in suppress if t in remap]
-        model._suppress_token_ids = remapped or None
+        changes.append((model, "_suppress_token_ids", remapped or None))
         if hasattr(model, "_suppress_token_ids_cache"):
-            model._suppress_token_ids_cache.clear()
+            changes.append((model, "_suppress_token_ids_cache", {}))
 
+    # If a vLLM attribute changed or is read-only, undo only the writes that succeeded.
+    with contextlib.ExitStack() as rollback:
+        for obj, name, value in changes:
+            old = getattr(obj, name)
+            setattr(obj, name, value)
+            rollback.callback(setattr, obj, name, old)
+        lm.lm_head = new_head
+        rollback.pop_all()
     return True
 
 
@@ -120,16 +128,25 @@ def prune_on_load(option_ids: list[int], remap: dict[int, int]) -> Iterator[Prun
 
     with _LOAD_LOCK:
         upstream = BaseModelLoader.load_model
+        owner = threading.current_thread()
 
         def load_model(self, vllm_config, model_config, prefix: str = ""):
             model = upstream(self, vllm_config, model_config, prefix=prefix)
-            if prune_model(model, option_ids, remap):
+            # The hook is process-wide. Other threads may be loading an unpruned engine.
+            if threading.current_thread() is not owner:
+                return model
+            try:
+                if not prune_model(model, option_ids, remap):
+                    return model
                 state.pruned = True
-                gc.collect()
-                if hasattr(torch, "accelerator"):
-                    torch.accelerator.empty_cache()
-                elif torch.cuda.is_available():
-                    torch.cuda.empty_cache()
+            except Exception:
+                logger.warning("Could not prune lm_head, keeping the full vocabulary", exc_info=True)
+
+            # Release the old head or failed replacement before vLLM sizes the KV cache.
+            gc.collect()
+            accelerator = getattr(torch, "accelerator", torch.cuda)
+            if accelerator.is_available():
+                accelerator.empty_cache()
             return model
 
         BaseModelLoader.load_model = load_model

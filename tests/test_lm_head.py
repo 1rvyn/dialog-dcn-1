@@ -3,6 +3,7 @@
 import sys
 import types
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -246,19 +247,57 @@ class LMHeadPruningTest(unittest.TestCase):
         loader = FakeBaseModelLoader()
         loader._model = model
 
-        with patch.dict(sys.modules, _fake_vllm_modules()):
+        with patch.dict(sys.modules, _fake_vllm_modules()), patch.object(torch, "accelerator", create=True) as device:
+            device.is_available.return_value = False
             original = FakeBaseModelLoader.load_model
             with prune_on_load(ids, remap) as state:
+                # A second engine may opt out of pruning while the hook is installed.
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    other = pool.submit(loader.load_model, None, None).result()
+                    self.assertIs(other.language_model.lm_head, head)
+                    self.assertFalse(state.pruned)
                 loaded = loader.load_model(None, None)
                 self.assertIs(loaded, model)
                 self.assertTrue(state.pruned)
                 self.assertEqual(model.language_model.lm_head.weight.shape, (128, 8))
+                device.empty_cache.assert_not_called()
             self.assertIs(FakeBaseModelLoader.load_model, original)
 
-            # Also restores on exception.
-            with self.assertRaises(RuntimeError), prune_on_load(ids, remap):
-                raise RuntimeError("boom")
+            # A genuine loader error must still reach the caller.
+            with self.assertRaises(AttributeError), prune_on_load(ids, remap):
+                FakeBaseModelLoader().load_model(None, None)
             self.assertIs(FakeBaseModelLoader.load_model, original)
+
+    def test_failed_head_replacement_restores_full_vocab_and_suppressed_ids(self):
+        ids, remap = option_id_map(_make_full_tokenizer())
+        head = FakeParallelLMHead(512, 8, params_dtype=torch.float32)
+
+        class ReadOnlyHead:
+            logits_processor = FakeLogitsProcessor(512)
+
+            @property
+            def lm_head(self):
+                return head
+
+        lm = ReadOnlyHead()
+        loader = FakeBaseModelLoader()
+        model = loader._model = SimpleNamespace(
+            language_model=lm, _suppress_token_ids=[ids[0], 499], _suppress_token_ids_cache={"cpu": "original"}
+        )
+        original = FakeBaseModelLoader.load_model
+        with (
+            patch.dict(sys.modules, _fake_vllm_modules()),
+            self.assertLogs("dialog_dcn.lm_head", level="WARNING") as logs,
+            prune_on_load(ids, remap) as state,
+        ):
+            self.assertIs(loader.load_model(None, None), model)
+        self.assertIsInstance(logs.records[0].exc_info[1], AttributeError)
+        self.assertFalse(state.pruned)
+        self.assertIs(FakeBaseModelLoader.load_model, original)
+        self.assertIs(lm.lm_head, head)
+        self.assertEqual((lm.logits_processor.vocab_size, lm.logits_processor.org_vocab_size), (512, 512))
+        self.assertEqual(model._suppress_token_ids, [ids[0], 499])
+        self.assertEqual(model._suppress_token_ids_cache, {"cpu": "original"})
 
 
 if __name__ == "__main__":

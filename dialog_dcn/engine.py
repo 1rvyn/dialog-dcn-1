@@ -155,9 +155,13 @@ class Engine:
         max_context_audios: int = 8,
         gpu_memory_utilization: float = 0.85,
         max_text_tokens: int = 8192,
+        prune_lm_head: bool = True,
         **engine_kwargs,
     ):
-        """`commit_seconds` defaults to 2 s on the 7B and 8 s on the others."""
+        """`commit_seconds` defaults to 2 s on the 7B and 8 s on the others.
+
+        Pruning keeps only the answer letters. Set `prune_lm_head=False` to retain the full output vocabulary.
+        """
         self.family = fam = family(model)
         if fam is FAMILIES["qwen2_5_omni"]:
             from dialog_dcn.audio_attention import install
@@ -196,17 +200,19 @@ class Engine:
         max_model_len = max_audio_tokens + max_text_tokens
         if not fam.whisper:  # vLLM keeps at most the processor's audio_seq_length tokens (30 s) of a Gemma 4 item
             engine_kwargs.setdefault("mm_processor_kwargs", {}).setdefault("audio_seq_length", max_audio_tokens + 1)
-        if not engine_kwargs.get("enforce_eager"):
+        if not engine_kwargs.get("enforce_eager") and engine_kwargs.get("compilation_config") is None:
             # Every request generates one token (prefill only), so full decode CUDA graphs are never used.
-            comp = engine_kwargs.get("compilation_config")
-            if comp is None:
-                engine_kwargs["compilation_config"] = {"cudagraph_mode": "PIECEWISE"}
-            elif isinstance(comp, dict):
-                engine_kwargs["compilation_config"] = {"cudagraph_mode": "PIECEWISE", **comp}
+            engine_kwargs["compilation_config"] = {"cudagraph_mode": "PIECEWISE"}
+        if prune_lm_head and engine_kwargs.get("max_logprobs") not in (None, 0):
+            logger.warning("Keeping the full lm_head because max_logprobs is nonzero")
+            prune_lm_head = False
+        if prune_lm_head:
+            # KV cache warmup would index the pruned logits with full-vocabulary prompt ids.
+            # Turning off prompt logprobs leaves our explicit logprob_token_ids available.
+            engine_kwargs["max_logprobs"] = 0
         # Every GPU call runs on one thread: quantized (Marlin) kernels keep workspaces that only exist on the thread
         # that warmed them up.
         self.processor = AutoProcessor.from_pretrained(model)
-        option_ids, option_remap = lm_head.option_id_map(self.processor.tokenizer)
         self._option_remap: dict[int, int] | None = None
         self._jobs: queue.Queue[_Job | None] = queue.Queue()
         self._ids = itertools.count()
@@ -223,7 +229,7 @@ class Engine:
             **engine_kwargs,
         )
         self._thread = threading.Thread(
-            target=self._run, args=(LLM, llm_kwargs, started, option_ids, option_remap), name="vllm", daemon=True
+            target=self._run, args=(LLM, llm_kwargs, started, prune_lm_head), name="vllm", daemon=True
         )
         self._thread.start()
         self.llm = started.result()
@@ -304,19 +310,16 @@ class Engine:
         self._jobs.put(None)
         self._thread.join()
 
-    def _run(
-        self,
-        llm_cls: type,
-        llm_kwargs: dict,
-        started: Future,
-        option_ids: list[int],
-        option_remap: dict[int, int],
-    ) -> None:
+    def _run(self, llm_cls: type, llm_kwargs: dict, started: Future, prune_lm_head: bool) -> None:
         try:
-            with lm_head.prune_on_load(option_ids, option_remap) as state:
+            if prune_lm_head:
+                option_ids, remap = lm_head.option_id_map(self.processor.tokenizer)
+                with lm_head.prune_on_load(option_ids, remap) as state:
+                    llm = llm_cls(**llm_kwargs)
+                if state.pruned:
+                    self._option_remap = remap
+            else:
                 llm = llm_cls(**llm_kwargs)
-            if state.pruned:
-                self._option_remap = option_remap
             started.set_result(llm)
         except BaseException as e:  # noqa: BLE001  the constructor's caller re-raises it
             started.set_exception(e)
