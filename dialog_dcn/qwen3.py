@@ -36,12 +36,19 @@ def install() -> None:
     model.get_mrope_input_positions = get_mrope_input_positions
 
 
+_MAX_CONV_CHUNKSIZE = 32  # keeps conv2d1+gelu peak under ~285 MiB on full 2048-token encoder batches
+
+
 def pad_conv_blocks() -> None:
     """Pad every 1 s conv block of the audio encoder to the full second, so an item's tokens don't depend on its batch.
 
     vLLM pads a batch's blocks to its longest one, so a batch of items all under 1 s (a short clip, or a stream's open
     audio encoded on its own after a commit) gets narrower padding. The edge frames' convolutions read the padding, so
     their tokens change. One all-zero 1 s item added to every batch sets the width, and its tokens are dropped.
+
+    Also caps ``conv_chunksize`` (default 500) to 32 one-second blocks: vLLM's warmup profiles two 30 s dummy clips
+    (~0.31 GiB transient peak), whereas a full 2048-token (~155 s) batch hits ~0.90 GiB unchunked in conv2d1+gelu and
+    OOMs under an extensible KV cache when memory is tight.
     """
     from vllm.model_executor.models import qwen3_omni_moe_thinker
 
@@ -49,6 +56,8 @@ def pad_conv_blocks() -> None:
     upstream = encoder.forward
 
     def forward(self, input_features: torch.Tensor, feature_lens: torch.Tensor, aftercnn_lens: torch.Tensor):
+        if getattr(self, "conv_chunksize", 0) > _MAX_CONV_CHUNKSIZE:
+            self.conv_chunksize = _MAX_CONV_CHUNKSIZE
         block = 2 * self.n_window
         tokens = int(self._get_cnn_output_lengths(torch.tensor(block)))
         out = upstream(
